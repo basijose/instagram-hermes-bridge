@@ -1,0 +1,35 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "instagram-hermes-bridge"
+version = "1.0.0"
+description = "Meta Instagram Graph API bridge and Hermes MCP server"
+requires-python = ">=3.11"
+dependencies = [
+  "fastapi>=0.115,<1",
+  "uvicorn[standard]>=0.32,<1",
+  "httpx>=0.28,<1",
+  "cryptography>=44,<47",
+  "pydantic-settings>=2.7,<3",
+  "itsdangerous>=2.2,<3",
+  "mcp>=1.6,<2",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8.3,<10", "pytest-asyncio>=0.25,<2"]
+
+[project.scripts]
+instagram-bridge = "instagram_bridge.app:run"
+instagram-hermes-mcp = "instagram_bridge.mcp_server:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/instagram_bridge"]
+
+[tool.pytest.ini_options]
+addopts = "-q"
+testpaths = ["tests"]
+pythonpath = ["src"]
+asyncio_default_fixture_loop_scope = "function"
+asyncio_mode = "auto"

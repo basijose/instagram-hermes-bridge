@@ -1,0 +1,14 @@
+services:
+  bridge:
+    build: .
+    image: instagram-hermes-bridge:latest
+    container_name: instagram-hermes-bridge
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      - "8000:8000"
+    volumes:
+      - bridge-data:/data
+
+volumes:
+  bridge-data:
