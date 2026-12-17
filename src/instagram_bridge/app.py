@@ -6,12 +6,14 @@ import logging
 import secrets
 import time
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlencode
 
 import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 
@@ -48,6 +50,19 @@ class PublishMediaRequest(BaseModel):
             raise ValueError(str(exc)) from exc
 
 
+class PrepareCarouselRequest(BaseModel):
+    image_urls: list[str] = Field(min_length=2, max_length=10)
+    caption: str | None = Field(default=None, max_length=2200)
+
+    @field_validator("image_urls")
+    @classmethod
+    def _validate_image_urls(cls, image_urls: list[str]) -> list[str]:
+        try:
+            return [validate_public_https_url(image_url) for image_url in image_urls]
+        except MediaUrlError as exc:
+            raise ValueError(str(exc)) from exc
+
+
 class CommentReplyRequest(BaseModel):
     message: str = Field(min_length=1, max_length=2200)
 
@@ -76,6 +91,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await app.state.http.aclose()
 
     app = FastAPI(title="Instagram Hermes Bridge", version="1.0.0", lifespan=lifespan)
+    carousel_test_dir = Path(__file__).resolve().parent / "static" / "carousel-test"
+    app.mount("/carousel-test", StaticFiles(directory=carousel_test_dir), name="carousel-test")
 
     # ---------- Dependencies ----------
     def require_api_key(x_bridge_api_key: str | None = Header(default=None)) -> None:
@@ -106,8 +123,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "state": state,
             "response_type": "code",
             "config_id": settings.meta_config_id,
-            "display": "popup",
-            "prompt": "login",
         }
         url = OAUTH_AUTHORIZE_URL.format(v=settings.graph_api_version) + "?" + urlencode(params)
         resp = RedirectResponse(url, status_code=307)
@@ -286,6 +301,45 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.delete("/api/v1/comments/{comment_id}", dependencies=[Depends(require_api_key)])
     async def delete_comment(comment_id: str, tok=Depends(require_token)) -> Any:
         return await app.state.graph.delete(comment_id, tok.access_token)
+
+    # ---------- Prepared carousels ----------
+    @app.get("/api/v1/containers/status", dependencies=[Depends(require_api_key)])
+    async def container_status(
+        container_id: str = Query(min_length=1),
+        tok=Depends(require_token),
+    ) -> Any:
+        return await app.state.graph.get(container_id, tok.access_token, {"fields": "status_code"})
+
+    @app.post("/api/v1/carousels/prepare", dependencies=[Depends(require_api_key)])
+    async def prepare_carousel(body: PrepareCarouselRequest, tok=Depends(require_token)) -> dict[str, Any]:
+        child_container_ids: list[str] = []
+        for image_url in body.image_urls:
+            child = await app.state.graph.post(
+                f"{tok.account_id}/media",
+                tok.access_token,
+                {"image_url": image_url, "is_carousel_item": True},
+            )
+            child_container_id = child.get("id")
+            if not child_container_id:
+                raise HTTPException(status_code=502, detail="Meta did not return a child container id")
+            child_container_ids.append(child_container_id)
+
+        parent_params: dict[str, Any] = {
+            "media_type": "CAROUSEL",
+            "children": ",".join(child_container_ids),
+        }
+        if body.caption is not None:
+            parent_params["caption"] = body.caption
+        parent = await app.state.graph.post(f"{tok.account_id}/media", tok.access_token, parent_params)
+        carousel_container_id = parent.get("id")
+        if not carousel_container_id:
+            raise HTTPException(status_code=502, detail="Meta did not return a carousel container id")
+
+        return {
+            "child_container_ids": child_container_ids,
+            "carousel_container_id": carousel_container_id,
+            "published": False,
+        }
 
     # ---------- Media publishing ----------
     @app.post("/api/v1/media/publish", dependencies=[Depends(require_api_key)])
