@@ -97,13 +97,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/instagram/tecnohilet/oauth/start")
     async def oauth_start() -> Response:
         state = state_signer.dumps({"nonce": secrets.token_urlsafe(32)})
+        # Unified Login permissions are controlled by config_id. Sending the
+        # Instagram permission names as Facebook OAuth scopes makes Meta reject
+        # the request as "Invalid Scopes".
         params = {
             "client_id": settings.meta_app_id,
             "redirect_uri": settings.meta_redirect_uri,
             "state": state,
             "response_type": "code",
-            "scope": ",".join(settings.scope_list),
             "config_id": settings.meta_config_id,
+            "display": "popup",
+            "prompt": "login",
         }
         url = OAUTH_AUTHORIZE_URL.format(v=settings.graph_api_version) + "?" + urlencode(params)
         resp = RedirectResponse(url, status_code=307)
@@ -149,20 +153,47 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         expires_in = token.get("expires_in")
         expires_at = int(time.time()) + int(expires_in) if expires_in else None
 
+        # A Unified Login token represents the Business Integration System
+        # User. Discover the Instagram assets explicitly instead of treating
+        # /me as the Instagram account.
         try:
-            me = await app.state.graph.get("me", access_token, {"fields": "id,username,account_type"})
-        except MetaGraphError:
-            me = {"id": "unknown"}
+            integration_user = await app.state.graph.get(
+                "me", access_token, {"fields": "client_business_id"}
+            )
+            assigned = await app.state.graph.get(
+                "me/assigned_instagram_accounts",
+                access_token,
+                {"fields": "id,username"},
+            )
+        except MetaGraphError as exc:
+            raise HTTPException(status_code=502, detail=f"Instagram account discovery failed: {exc}") from None
+
+        accounts = assigned.get("data", []) if isinstance(assigned, dict) else []
+        account = next(
+            (item for item in accounts if str(item.get("username", "")).lower() == "tecnohilet"),
+            accounts[0] if accounts else None,
+        )
+        if not account or not account.get("id"):
+            raise HTTPException(
+                status_code=502,
+                detail="No Instagram professional account was shared during Unified Login",
+            )
 
         store.save_token(
             "instagram",
-            account_id=str(me.get("id", "unknown")),
+            account_id=str(account["id"]),
             access_token=access_token,
             token_type=token.get("token_type", "bearer"),
             expires_at=expires_at,
             scopes=settings.scope_list,
         )
-        resp = JSONResponse({"connected": True, "account": me})
+        resp = JSONResponse(
+            {
+                "connected": True,
+                "account": account,
+                "client_business_id": integration_user.get("client_business_id"),
+            }
+        )
         resp.delete_cookie(STATE_COOKIE)
         return resp
 
@@ -183,7 +214,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/v1/account", dependencies=[Depends(require_api_key)])
     async def account(tok=Depends(require_token)) -> Any:
         return await app.state.graph.get(
-            "me",
+            tok.account_id,
             tok.access_token,
             {"fields": "id,username,account_type,media_count,followers_count,follows_count,name,biography,profile_picture_url,website"},
         )
