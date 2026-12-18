@@ -19,6 +19,7 @@ class RecordingGraph:
         self.status = status or {}
         self.posts: list[tuple[str, dict[str, Any]]] = []
         self.gets: list[tuple[str, dict[str, Any]]] = []
+        self.deletes: list[str] = []
 
     async def post(self, path: str, access_token: str, data: dict[str, Any]) -> dict[str, str]:
         assert not path.endswith("/media_publish"), "prepare-only endpoint must never publish"
@@ -28,6 +29,10 @@ class RecordingGraph:
     async def get(self, path: str, access_token: str, params: dict[str, Any]) -> dict[str, Any]:
         self.gets.append((path, params))
         return self.status
+
+    async def delete(self, path: str, access_token: str) -> dict[str, bool]:
+        self.deletes.append(path)
+        return {"success": True}
 
 
 def make_client(env: dict[str, str]) -> TestClient:
@@ -182,3 +187,17 @@ def test_carousel_test_slide_is_served_as_public_png(env: dict[str, str]) -> Non
     assert response.status_code == 200
     assert response.headers["content-type"] == "image/png"
     assert response.content[:8] == bytes([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+
+
+def test_delete_published_media_calls_meta_for_exact_media_id(env: dict[str, str]) -> None:
+    graph = RecordingGraph()
+
+    with authenticated_client(env, graph) as client:
+        response = client.delete(
+            "/api/v1/media/18492112315119502",
+            headers={"X-Bridge-API-Key": env["BRIDGE_API_KEY"]},
+        )
+
+    assert response.status_code == 200
+    assert response.json() == {"success": True}
+    assert graph.deletes == ["18492112315119502"]

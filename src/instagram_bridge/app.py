@@ -257,6 +257,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             {"fields": "id,caption,media_type,media_url,permalink,thumbnail_url,timestamp,like_count,comments_count,owner,children{media_url,media_type}"},
         )
 
+    @app.delete("/api/v1/media/{media_id}", dependencies=[Depends(require_api_key)])
+    async def delete_media(media_id: str, tok=Depends(require_token)) -> Any:
+        return await app.state.graph.delete(media_id, tok.access_token)
+
     @app.get("/api/v1/media/{media_id}/insights", dependencies=[Depends(require_api_key)])
     async def media_insights(
         media_id: str,
